@@ -7,6 +7,7 @@ from granola_autostart.calendar_feed import CalendarEvent
 from granola_autostart.decide import (
     CALL_HOLD,
     CALLS_KEPT_FOR,
+    CRASH_GRACE,
     HANDLED_GRACE,
     MAX_CHOICES,
     ActiveLaunch,
@@ -1217,6 +1218,22 @@ def test_the_next_meeting_held_back_by_a_late_join_waits_while_the_call_overruns
     assert prompt is None and state.active_launch.title == "Standup" and state.active_launch.overrunning
     prompt, _state = decide(snap(events=(standup, services), granola_running=True), state, now=overrun + timedelta(seconds=5))
     assert (prompt.kind, prompt.title) == ("calendar", "Services")
+
+
+def test_granola_closing_while_the_next_meeting_waits_for_the_call_brings_the_restart_card():
+    # Services' card waits for this call, so it can't be what reopens Granola: Standup's restart card does.
+    _standup, services, in_call, state, card_time = standup_notes_with_a_call_joined_late(timedelta(minutes=5))
+    closed_at = card_time - timedelta(seconds=5)
+    joined_at = card_time - timedelta(seconds=in_call.call_age_seconds)
+
+    def closed(now):
+        return replace(in_call, call_age_seconds=(now - joined_at).total_seconds(), granola_running=False)
+
+    decide(closed(closed_at), state, now=closed_at, lead=CARD_LEAD)
+    after_grace = closed_at + CRASH_GRACE
+    prompt, state = decide(closed(after_grace), state, now=after_grace, lead=CARD_LEAD)
+    assert (prompt.kind, prompt.title) == ("crash", "Standup")
+    assert services.key() not in state.handled
 
 
 def test_a_call_that_began_after_the_meeting_taking_notes_ended_is_no_late_join_to_it():

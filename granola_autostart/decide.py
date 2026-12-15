@@ -202,7 +202,7 @@ def evaluate(
     _answer_meetings_of_an_adhoc_call(now, state, snap, lookahead)
     if snap.paused:
         return None
-    crash = _crash_prompt(now, snap, state, lead)
+    crash = _crash_prompt(now, snap, state, lead, lookahead)
     if crash is not None:
         return crash
     call = _call_prompt(now, snap, state, lookahead, skip_words, lead)
@@ -587,7 +587,7 @@ def _covers(listed: list[CalendarEvent], chosen: CalendarEvent) -> tuple[str, ..
     return tuple(dict.fromkeys(event.key() for event in listed if event.key() != chosen.key()))
 
 
-def _crash_prompt(now: datetime, snap: Snapshot, state: WatcherState, lead: timedelta) -> Prompt | None:
+def _crash_prompt(now: datetime, snap: Snapshot, state: WatcherState, lead: timedelta, lookahead: timedelta) -> Prompt | None:
     launch = state.active_launch
     # A link Windows couldn't open has no notes to restart; Try again on its notification is the way back.
     if launch is None or not launch.opened or now >= launch.expires_at:
@@ -603,7 +603,12 @@ def _crash_prompt(now: datetime, snap: Snapshot, state: WatcherState, lead: time
     if not snap.present:
         return None
     # A meeting that began after these notes started, or is about to, gets its own card, which reopens Granola for it.
-    if any(event.start > launch.launched_at for event in _ongoing(snap.events, now, state.handled, lead)):
+    # Not one whose card waits for the call these notes are in (see _waits_for_the_call): with no card for it either,
+    # nothing would come up until that call ends, and the user is still in these notes' meeting.
+    if any(
+        event.start > launch.launched_at and not _waits_for_the_call(event, now, snap, state, lead, lookahead)
+        for event in _ongoing(snap.events, now, state.handled, lead)
+    ):
         return None
     return Prompt(
         kind="crash",
