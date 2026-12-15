@@ -1175,6 +1175,74 @@ def test_a_call_joined_within_the_lookahead_of_the_meeting_does_not_hold_it_back
     assert review.key() not in state.handled
 
 
+CARD_LEAD = timedelta(seconds=15)
+
+
+def standup_notes_with_a_call_joined_late(late):
+    """Notes for Standup (15 minutes) started from its card as it began, then its call joined ``late`` after its start;
+    Services starts as Standup ends. Returns the call as at Services' card time."""
+    standup = event("Standup", minutes=15, event_id="standup")
+    services = event("Services", start=NOW + timedelta(minutes=15), minutes=15, event_id="services")
+    state = answered(snap(events=(standup, services)), accepted=True)
+    joined = NOW + late
+    prompt, state = decide(zoom_join("1:1", age=3, events=(standup, services), granola_running=True), state, now=joined)
+    assert prompt is None  # the call is taken for Standup's, whose notes are running
+    card_time = services.start - CARD_LEAD
+    in_call = zoom_join("1:1", age=(card_time - joined).total_seconds(), events=(standup, services), granola_running=True)
+    return standup, services, in_call, state, card_time
+
+
+@pytest.mark.parametrize(
+    ("late", "waits"),
+    [
+        (timedelta(minutes=5), True),  # within Services' lookahead, but nearer Standup's start
+        (timedelta(minutes=7, seconds=30), True),  # halfway: the notes running keep it
+        (timedelta(minutes=7, seconds=31), False),  # nearer Services' start: likelier an early join to it
+        (timedelta(minutes=10), False),
+    ],
+)
+def test_a_call_joined_late_to_the_meeting_taking_notes_holds_the_next_meeting_back(late, waits):
+    _standup, services, in_call, state, card_time = standup_notes_with_a_call_joined_late(late)
+    prompt, state = decide(in_call, state, now=card_time, lead=CARD_LEAD)
+    assert (prompt is None) is waits and (waits or prompt.title == "Services")
+    assert services.key() not in state.handled
+
+
+def test_the_next_meeting_held_back_by_a_late_join_waits_while_the_call_overruns_and_comes_up_when_it_ends():
+    standup, services, in_call, state, card_time = standup_notes_with_a_call_joined_late(timedelta(minutes=5))
+    decide(in_call, state, now=card_time, lead=CARD_LEAD)
+    overrun = standup.end + timedelta(minutes=5)
+    later = replace(in_call, call_age_seconds=in_call.call_age_seconds + (overrun - card_time).total_seconds())
+    prompt, state = decide(later, state, now=overrun, lead=CARD_LEAD)
+    assert prompt is None and state.active_launch.title == "Standup" and state.active_launch.overrunning
+    prompt, _state = decide(snap(events=(standup, services), granola_running=True), state, now=overrun + timedelta(seconds=5))
+    assert (prompt.kind, prompt.title) == ("calendar", "Services")
+
+
+def test_a_call_that_began_after_the_meeting_taking_notes_ended_is_no_late_join_to_it():
+    standup = event("Standup", minutes=5, event_id="standup")
+    services = event("Services", start=NOW + timedelta(minutes=16), event_id="services")
+    state = answered(snap(events=(standup, services)), accepted=True)
+    # Joined 8 minutes after Standup began and 8 before Services, within its lookahead: a tie, but Standup was over.
+    in_call = zoom_join("1:1", age=8 * 60, events=(services,), granola_running=True)
+    prompt, state = decide(in_call, state, now=services.start)
+    assert state.active_launch is not None  # still within the grace period after Standup
+    assert (prompt.kind, prompt.title) == ("calendar", "Services")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{}, {"start": {}}, {"start": {"dateTime": "soon"}}, {"start": {"dateTime": "2026-10-28T17:00:00"}}, {"start": None}],
+)
+def test_notes_whose_meeting_start_is_not_known_hold_back_by_the_lookahead_alone(payload):
+    services = event("Services", start=NOW + timedelta(minutes=15), event_id="services")
+    running = ActiveLaunch("Standup", payload, ("event:standup",), NOW + timedelta(minutes=15), seen_running=True, launched_at=NOW)
+    assert running.meeting_start is None
+    in_call = zoom_join("1:1", age=10 * 60, events=(services,), granola_running=True)  # joined at Standup's start + 5
+    prompt, _state = decide(in_call, WatcherState(active_launch=running), now=services.start)
+    assert (prompt.kind, prompt.title) == ("calendar", "Services")
+
+
 def test_the_meeting_that_waits_is_left_out_of_the_choices_and_with_none_left_there_is_no_card():
     standup = event("Standup", start=NOW - timedelta(minutes=20), event_id="standup")
     review = event("Design review", start=NOW - timedelta(minutes=1), event_id="review")
