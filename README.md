@@ -157,7 +157,7 @@ The pre-push hook refuses a push to `main` and checks every commit being pushed,
 - **checks**: `ruff check` (errors such as undefined names and unused imports, not style), the tests and the floor (a rise must raise the floor here too), and diff coverage: the tests must run at least 80% of the lines a pull request adds or changes in `granola_autostart/`. To see that before pushing, run `.venv\Scripts\python -m coverage xml`, then `.venv\Scripts\diff-cover coverage.xml --compare-branch=origin/main`.
 - **installer**: builds the installer.
 
-The ruleset also needs one approval, which comes from Pullfrog. Its app runs `.github/workflows/pullfrog.yml`, which pins the model to `opencode-go/hy4-flash`, OpenCode Go's Hy4 Flash, paid for by the OpenCode key stored in Pullfrog (the Pullfrog console's Model must stay on Auto, or it overrides that). It reviews each pull request and each push to one, and approves when it finds nothing blocking, listing any smaller findings in its review. A new push dismisses the approval until Pullfrog has reviewed that commit too.
+The ruleset also needs one approval, which comes from Pullfrog. Its app runs `.github/workflows/pullfrog.yml`, which pins the model to `opencode-go/hy4-flash`, OpenCode Go's Hy4 Flash (the Pullfrog console's Model must stay on Auto, or it overrides that). The OpenCode key that pays for it is stored in Pullfrog, since the repo has no `OPENCODE_API_KEY` secret for the workflow to pass instead. It reviews each pull request and each push to one, and approves when it finds nothing blocking, listing any smaller findings in its review. A new push dismisses the approval until Pullfrog has reviewed that commit too.
 
 ### Layout
 
