@@ -7,8 +7,11 @@
 # A merge made with the workflow's token starts no other workflows, so an hourly run does the rest. When everything on
 # main since the last version tag came from Dependabot, a Python update among it, it runs Release with a patch bump;
 # changes of your own leave the release to you. Otherwise it brings an auto-merging Dependabot pull request that fell
-# behind main up to date, as the ruleset on main requires, and dispatches Build on it, since that push starts no checks
-# either.
+# behind main up to date, as the ruleset on main requires, by merging main into it and pushing with RELEASE_DEPLOY_KEY.
+# GitHub credits a deploy-key push to the repository's owner, so the pull request's checks and Pullfrog's review start
+# as for a push of your own. With the workflow's token they didn't: in a public repository GitHub holds the runs of
+# that bot's pushes for a maintainer's approval, and a Build dispatched on the branch doesn't count as the pull
+# request's checks.
 name: Auto-merge
 
 on:
@@ -50,13 +53,14 @@ jobs:
     concurrency:
       group: dependabot-follow-up
     permissions:
-      contents: write
-      pull-requests: write # update-branch
-      actions: write # dispatch Release and Build
+      contents: read # pushes use the deploy key
+      pull-requests: read
+      actions: write # dispatch Release
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # main's history since the last tag
+          fetch-depth: 0 # main's history since the last tag, and the Dependabot branches
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
       - name: Release merged updates, or bring waiting ones up to date
         env:
           GH_TOKEN: ${{ github.token }}
@@ -88,23 +92,18 @@ jobs:
             fi
           fi
 
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh pr list --author app/dependabot --json number,headRefName,headRefOid,mergeStateStatus,autoMergeRequest \
             --jq '.[] | select(.autoMergeRequest and .mergeStateStatus == "BEHIND") | "\(.number) \(.headRefName) \(.headRefOid)"' |
           while read -r number branch head; do
-            if ! gh api -X PUT "repos/$GH_REPO/pulls/$number/update-branch" -f expected_head_sha="$head" --silent; then
-              echo "::warning::Couldn't bring #$number up to date with main. Use Update branch on it."
-              continue
-            fi
-            # The update lands a moment later; build it once it has.
-            updated=false
-            for _ in $(seq 30); do
-              sleep 2
-              if [ "$(gh api "repos/$GH_REPO/pulls/$number" --jq .head.sha)" != "$head" ]; then updated=true; break; fi
-            done
-            if [ "$updated" = true ]; then
-              gh workflow run build.yml --ref "$branch"
-              echo "Brought #$number up to date with main and started Build on it." >> "$GITHUB_STEP_SUMMARY"
+            # A plain push, so a branch that moved since the list was read (Dependabot rebased it) is left alone.
+            if git fetch -q origin "refs/heads/$branch" && git checkout -q --detach "$head" &&
+               git merge -q --no-edit -m "Merge branch 'main' into $branch" origin/main &&
+               git push -q origin "HEAD:refs/heads/$branch"; then
+              echo "Brought #$number up to date with main." >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "::warning::#$number didn't move after updating it with main. Use Update branch on it."
+              git merge --abort 2> /dev/null || true
+              echo "::warning::Couldn't bring #$number up to date with main. Use Update branch on it, or resolve its conflicts."
             fi
           done
