@@ -135,6 +135,16 @@ class ActiveLaunch:
             self.keys = (*self.keys, session)
 
     @property
+    def meeting_start(self) -> datetime | None:
+        """When the meeting these notes are for was due to start, from what Granola was given (a calendar meeting's
+        start, or for an ad hoc call when its card came up). None when it doesn't say, or gives no time zone."""
+        try:
+            start = datetime.fromisoformat(self.payload["start"]["dateTime"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return start if start.tzinfo is not None else None
+
+    @property
     def opened(self) -> bool:
         """Granola has been seen since this start, and the link itself didn't fail."""
         return self.seen_running and not self.failed
@@ -192,7 +202,7 @@ def evaluate(
     _answer_meetings_of_an_adhoc_call(now, state, snap, lookahead)
     if snap.paused:
         return None
-    crash = _crash_prompt(now, snap, state, lead)
+    crash = _crash_prompt(now, snap, state, lead, lookahead)
     if crash is not None:
         return crash
     call = _call_prompt(now, snap, state, lookahead, skip_words, lead)
@@ -483,8 +493,11 @@ def _waits_for_the_call(
     waits while all of these hold:
 
     - A call is under way.
-    - It began before this meeting's card time (its start less ``lead``) less the call ``lookahead``, so it can't be
-      this meeting's own early join. A call of unknown age counts as having begun earlier.
+    - It isn't likely this meeting's own early join. Either it began before this meeting's card time (its start less
+      ``lead``) less the call ``lookahead``, so it can't be. Or it began before the meeting whose notes are running
+      ended, and nearer that meeting's start than this one's, so it is likelier a late join to that meeting (see
+      _late_join_to_the_notes): joining a 9:00 meeting at 9:05 holds the 9:15 meeting's card, though 9:05 is within the
+      lookahead of 9:15, and joining at 9:10 doesn't. A call of unknown age counts as having begun earlier.
     - Notes are running for another meeting, or an ad hoc call: there is a launch, and this meeting isn't one of its keys.
 
     Waiting records nothing, so the card comes up by itself once the call ends, if the meeting is still on. Joining this
@@ -493,13 +506,28 @@ def _waits_for_the_call(
     Consequences. Back-to-back meetings on the same Zoom link, such as a personal room: the second one's card waits until
     the user leaves, and its discussion lands in the first one's notes. An ad hoc call with no notes running, because
     its card was cancelled: there is no launch, so a meeting that starts during it still gets its card, as before.
+    Notes running for a meeting with no call of its own, such as one in a room, then the next meeting's call joined
+    early, but nearer the first one's start than its own: that can't be told from a late join to the first, so the next
+    one's card waits until the user leaves the call, as on a personal room.
     The wait lasts as long as the launch does, and a launch outlives its meeting while the call it was started in goes
     on (see _prune), so a meeting that runs long keeps its notes however far it overruns.
     """
     launch = state.active_launch
     if launch is None or event.key() in launch.keys:
         return False
-    return _call_began_before(snap, now, event.start - lead - lookahead)
+    return _call_began_before(snap, now, event.start - lead - lookahead) or _late_join_to_the_notes(snap, now, launch, event)
+
+
+def _late_join_to_the_notes(snap: Snapshot, now: datetime, launch: ActiveLaunch, event: CalendarEvent) -> bool:
+    """A call is under way that began before the meeting ``launch`` is taking notes for ended, and nearer that meeting's
+    start than ``event``'s: a late join to the meeting with notes running, rather than an early join to ``event``. A tie
+    goes to the notes running. False when the launch doesn't say when its meeting began, and for a call of unknown age,
+    which _call_began_before already counts."""
+    start = launch.meeting_start
+    if start is None or not snap.call_session_id or snap.call_age_seconds is None:
+        return False
+    began = now - timedelta(seconds=snap.call_age_seconds)
+    return began < launch.expires_at and abs(began - start) <= abs(event.start - began)
 
 
 def adhoc_title(provider: str | None, began: datetime) -> str:
@@ -559,7 +587,7 @@ def _covers(listed: list[CalendarEvent], chosen: CalendarEvent) -> tuple[str, ..
     return tuple(dict.fromkeys(event.key() for event in listed if event.key() != chosen.key()))
 
 
-def _crash_prompt(now: datetime, snap: Snapshot, state: WatcherState, lead: timedelta) -> Prompt | None:
+def _crash_prompt(now: datetime, snap: Snapshot, state: WatcherState, lead: timedelta, lookahead: timedelta) -> Prompt | None:
     launch = state.active_launch
     # A link Windows couldn't open has no notes to restart; Try again on its notification is the way back.
     if launch is None or not launch.opened or now >= launch.expires_at:
@@ -575,7 +603,12 @@ def _crash_prompt(now: datetime, snap: Snapshot, state: WatcherState, lead: time
     if not snap.present:
         return None
     # A meeting that began after these notes started, or is about to, gets its own card, which reopens Granola for it.
-    if any(event.start > launch.launched_at for event in _ongoing(snap.events, now, state.handled, lead)):
+    # Not one whose card waits for the call these notes are in (see _waits_for_the_call): with no card for it either,
+    # nothing would come up until that call ends, and the user is still in these notes' meeting.
+    if any(
+        event.start > launch.launched_at and not _waits_for_the_call(event, now, snap, state, lead, lookahead)
+        for event in _ongoing(snap.events, now, state.handled, lead)
+    ):
         return None
     return Prompt(
         kind="crash",
