@@ -15,11 +15,10 @@ updates:
     exclude-paths:
       - coverage-floor.txt
     # Versions the packages that need these don't allow yet, so a pull request for them could only fail. Drop a line
-    # once its package allows the version: Windows-Toasts pins winrt-* ~=3.0, and recurring-ical-events wants
-    # python-dateutil<3.
+    # once its package allows the version: recurring-ical-events wants python-dateutil<3. When a package's new version
+    # needs a major version of another, as Windows-Toasts 1.4 did with winrt 4, the grouped pull request can't install;
+    # move both by hand.
     ignore:
-      - dependency-name: winrt-*
-        versions: [">=4"]
       - dependency-name: python-dateutil
         versions: [">=3"]
     groups:
