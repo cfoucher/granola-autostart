@@ -61,8 +61,12 @@ jobs:
         with:
           fetch-depth: 0 # main's history since the last tag, and the Dependabot branches
           ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+      - name: Initialize Dependabot eligibility record
+        run: |
+          : > "$RUNNER_TEMP/dependabot-eligible-heads"
       - id: app-token
         uses: actions/create-github-app-token@v3
+        continue-on-error: true
         with:
           client-id: ${{ secrets.CFOUCHER_BOT_CLIENT_ID }}
           private-key: ${{ secrets.CFOUCHER_BOT_PRIVATE_KEY }}
@@ -70,13 +74,16 @@ jobs:
           permission-pull-requests: write
           permission-workflows: write
       - name: Turn auto-merge on or off for Dependabot's Actions updates
+        if: steps.app-token.outcome == 'success'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           set -euo pipefail
-          eligible_heads="$RUNNER_TEMP/dependabot-eligible-heads"
+          # Publish the list only after this step finishes, so the updater cannot use a partial list.
+          eligible_heads="$RUNNER_TEMP/dependabot-eligible-heads.pending"
           : > "$eligible_heads"
           prs=$(gh pr list --author app/dependabot --state open --base main \
             --json number,headRefName,headRefOid,isDraft,autoMergeRequest)
@@ -142,11 +149,12 @@ jobs:
               printf '#%s waits for you: %s\n' "$n" "$reason" >> "$GITHUB_STEP_SUMMARY"
             fi
           done <<< "$rows"
+          mv -- "$eligible_heads" "$RUNNER_TEMP/dependabot-eligible-heads"
       - name: Release merged updates, or bring waiting ones up to date
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug || 'cfoucher-bot' }}
         run: |
           tag=$(git describe --tags --abbrev=0 --match 'v*' origin/main)
           python=false
