@@ -1,9 +1,9 @@
-# Merges Dependabot's safe updates and releases them with a patch bump. It starts on every pull request, but acts only
-# on Dependabot's, so other pull requests list its jobs as skipped.
+# Merges Dependabot's safe updates and releases Python updates with a patch bump. It starts on every pull request,
+# but acts only on Dependabot's, so other pull requests list its jobs as skipped.
 # A Python update that isn't a major version gets auto-merge, so it merges by itself once the required checks pass and
 # Pullfrog approves it.
-# GitHub Actions updates wait for you, since the workflow's token can't merge changes to workflow files and they don't
-# change the installer; so do major versions, which deserve a look.
+# The scheduled job uses cfoucher-bot to enable auto-merge for eligible GitHub Actions updates. They need the same
+# checks and approval and never start a release. Major versions wait for you.
 # A merge made with the workflow's token starts no other workflows, so an hourly run does the rest. When everything on
 # main since the last version tag came from Dependabot, a Python update among it, it runs Release with a patch bump;
 # changes of your own leave the release to you. Otherwise it brings an auto-merging Dependabot pull request that fell
@@ -47,7 +47,7 @@ jobs:
 
   follow-up:
     name: Scheduled follow-up
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
@@ -61,10 +61,92 @@ jobs:
         with:
           fetch-depth: 0 # main's history since the last tag, and the Dependabot branches
           ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+      - id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.CFOUCHER_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.CFOUCHER_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - name: Turn auto-merge on or off for Dependabot's Actions updates
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          eligible_heads="$RUNNER_TEMP/dependabot-eligible-heads"
+          : > "$eligible_heads"
+          prs=$(gh pr list --author app/dependabot --state open --base main \
+            --json number,headRefName,headRefOid,isDraft,autoMergeRequest)
+          rows=$(jq -r --arg app "$APP_SLUG" '
+            .[]
+            | select((.headRefName | startswith("dependabot/github_actions/")) and (.isDraft | not))
+            | [.number, .headRefName, .headRefOid, (.autoMergeRequest != null),
+                (.autoMergeRequest.enabledBy.login | IN($app, "\($app)[bot]", "app/\($app)")),
+                (.autoMergeRequest.enabledAt // "")]
+            | @tsv
+          ' <<< "$prs")
+
+          while IFS=$'\t' read -r n ref head auto_merge enabled_by_app enabled_at; do
+            [[ -n "$n" ]] || continue
+            if ! gh api "repos/$GH_REPO/pulls/$n/commits?per_page=100" > "$RUNNER_TEMP/commits.json"; then
+              echo "::warning::Could not read commits for PR #$n"
+              continue
+            fi
+
+            status=0
+            reason=$(python3 tools/dependabot_automerge.py "$ref" "$RUNNER_TEMP/commits.json") || status=$?
+            if [[ "$status" == 0 ]]; then
+              if ! jq -e --arg head "$head" 'last.sha == $head' "$RUNNER_TEMP/commits.json" > /dev/null; then
+                echo "::warning::Commit history does not match the listed head of PR #$n"
+                continue
+              fi
+              printf '%s %s\n' "$n" "$head" >> "$eligible_heads"
+              [[ "$auto_merge" == false ]] || continue
+              if gh pr merge --auto --merge --match-head-commit "$head" "$n"; then
+                printf '#%s: auto-merge on (%s)\n' "$n" "$reason" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "::warning::Could not enable auto-merge for PR #$n"
+              fi
+              continue
+            fi
+
+            if [[ "$status" != 1 ]]; then
+              echo "::warning::Classifier failed for PR #$n with exit status $status"
+              reason="classifier error (exit status $status)"
+            fi
+
+            if [[ "$enabled_by_app" == true ]]; then
+              # Recheck just before withdrawal. GitHub has no atomic owner or head guard for this operation.
+              if ! current=$(gh pr view "$n" --json headRefOid,autoMergeRequest); then
+                echo "::warning::Could not recheck auto-merge for PR #$n. Skipped withdrawal."
+                continue
+              fi
+              if [[ -z "$enabled_at" ]] || ! jq -e \
+                --arg app "$APP_SLUG" --arg head "$head" --arg enabled_at "$enabled_at" '
+                  .headRefOid == $head
+                  and .autoMergeRequest.enabledAt == $enabled_at
+                  and (.autoMergeRequest.enabledBy.login | IN($app, "\($app)[bot]", "app/\($app)"))
+                ' <<< "$current" > /dev/null; then
+                printf '#%s: skipped withdrawal (auto-merge request or head changed)\n' "$n" >> "$GITHUB_STEP_SUMMARY"
+                continue
+              fi
+              if gh pr merge --disable-auto "$n"; then
+                printf '#%s: auto-merge withdrawn (%s)\n' "$n" "$reason" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "::warning::Could not withdraw auto-merge for PR #$n"
+              fi
+            else
+              printf '#%s waits for you: %s\n' "$n" "$reason" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done <<< "$rows"
       - name: Release merged updates, or bring waiting ones up to date
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: |
           tag=$(git describe --tags --abbrev=0 --match 'v*' origin/main)
           python=false
@@ -95,8 +177,17 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh pr list --author app/dependabot --json number,headRefName,headRefOid,mergeStateStatus,autoMergeRequest \
-            --jq '.[] | select(.autoMergeRequest and .mergeStateStatus == "BEHIND") | "\(.number) \(.headRefName) \(.headRefOid)"' |
-          while read -r number branch head; do
+            --jq '
+              .[] | select(.autoMergeRequest and .mergeStateStatus == "BEHIND")
+              | "\(.number) \(.headRefName) \(.headRefOid) \(.autoMergeRequest.enabledBy.login // "")"
+            ' |
+          while read -r number branch head login; do
+            case "$login" in
+              "$APP_SLUG"|"$APP_SLUG[bot]"|"app/$APP_SLUG")
+                # Only update App-owned requests for heads that passed classification in this run.
+                grep -Fxq -- "$number $head" "$RUNNER_TEMP/dependabot-eligible-heads" || continue
+                ;;
+            esac
             # A plain push, so a branch that moved since the list was read (Dependabot rebased it) is left alone.
             if git fetch -q origin "refs/heads/$branch" && git checkout -q --detach "$head" &&
                git merge -q --no-edit -m "Merge branch 'main' into $branch" origin/main &&
