@@ -189,4 +189,24 @@ It runs the tests under the coverage ratchet, builds `dist\GranolaAutostart\` wi
 
 GitHub Actions runs the checks and builds the installer for pull requests, pushes to `main`, and version tags, keeping the installer for 7 days. A push to `main` that changes only Markdown files doesn't start a build; a pull request always does. A tag such as `v1.0.0` must match `__version__` in `granola_autostart/__init__.py`, and also creates a GitHub release with the installer attached. Installed copies offer the latest release as an update when it has an installer named `GranolaAutostart-<version>-setup.exe`. GitHub's latest release leaves out drafts and pre-releases, so those aren't offered.
 
-Dependabot opens pull requests each week for newer Python packages and GitHub Actions. The Auto-merge workflow (`.github/workflows/dependabot.yml`) merges a Python update that isn't a major version once its checks pass and Pullfrog approves it, and then runs the Release workflow with a patch bump, unless `main` also has unreleased changes of your own. The `cfoucher-bot` GitHub App enables auto-merge for minor and patch GitHub Actions updates, plus updates from one commit SHA to another. These updates wait for the same checks and approval and never start a release. Major versions wait for you to merge them.
+Dependabot opens pull requests each week for newer Python packages and GitHub Actions. The Auto-merge workflow (`.github/workflows/dependabot.yml`) merges a Python update that isn't a major version once its checks pass and Pullfrog approves it, and then runs the Release workflow with a patch bump, unless `main` also has unreleased changes of your own. The `cfoucher-bot` GitHub App enables auto-merge for minor and patch GitHub Actions updates, plus updates from one commit SHA to another. These updates wait for the same checks and approval. Actions updates alone do not qualify for a release. An Actions merge after a failed Release can let the next run retry the release of unreleased Python updates. Major versions wait for you to merge them.
+
+GitHub disables scheduled workflows in public repositories after 60 days
+without repository activity. If Auto-merge stops, re-enable it in the Actions
+tab and select **Run workflow** once (or run `gh workflow run dependabot.yml`).
+
+To use `cfoucher-bot` in another repository:
+
+1. In GitHub, go to **Settings → Applications → cfoucher-bot → Configure**.
+   Add the repository to the App installation.
+2. Add the Actions secrets `CFOUCHER_BOT_CLIENT_ID` (the App's Client ID) and
+   `CFOUCHER_BOT_PRIVATE_KEY` (the private key). The key lives only in Actions
+   secrets. If you do not have a copy, generate a new key in the App settings.
+3. Copy `tools/dependabot_automerge.py`, `tests/test_dependabot_automerge.py`,
+   and the [Auto-merge workflow from Frame Curator](https://github.com/cfoucher/frame-curator/blob/main/.github/workflows/dependabot.yml)
+   for Actions-only use. Enable repository auto-merge and set a ruleset that
+   requires a review and the repository's checks.
+4. Run Auto-merge once and confirm that the App token step succeeds.
+
+If someone exposes a key, generate a new key. Update both repositories'
+private-key secrets, then delete the old key in the App settings.
