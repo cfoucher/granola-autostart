@@ -426,6 +426,9 @@ def handle_prompt(prompt: Prompt, settings: Settings, control: Control, state_lo
         hold_card(prompt, control, "Granola is still taking notes for another meeting in an earlier call")
         return
     control.held = None
+    if recording is None and granola_window.using_microphone():
+        # Another note is open in Granola, its window is closed, or an update changed it so the check needs fixing.
+        log.warning("Granola is using the microphone, but its window doesn't show which note it is transcribing; showing the card")
     if prompt.choices:
         log.info("countdown for %s (%s), %s meetings", prompt.title, prompt.kind, len(prompt.choices))
     else:

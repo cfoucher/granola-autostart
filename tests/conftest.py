@@ -44,7 +44,7 @@ def isolated(tmp_path, monkeypatch):
     # A test that needs one replaces these with its own fake.
     monkeypatch.setattr(watcher, "subprocess", SimpleNamespace(run=_refuse, Popen=_refuse, TimeoutExpired=subprocess.TimeoutExpired))
     # What Granola's window shows is unknown unless a test says otherwise: the watcher reads it through this.
-    monkeypatch.setattr(watcher, "granola_window", SimpleNamespace(recording_title=lambda *_args, **_kwargs: None))
+    monkeypatch.setattr(watcher, "granola_window", SimpleNamespace(recording_title=lambda *_args, **_kwargs: None, using_microphone=lambda: False))
     monkeypatch.setattr(
         processes,
         "subprocess",
