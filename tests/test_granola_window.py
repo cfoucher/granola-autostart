@@ -62,6 +62,13 @@ class Handle:
                 return Handle(node, self.opened)
         return None
 
+    def find_all(self, scope, control_type):
+        assert scope == SCOPE_DESCENDANTS
+        return [Handle(node, self.opened) for node in self.node.descendants() if node.control_type == control_type]
+
+    def name(self):
+        return self.node.name
+
     def parent(self):
         return None if self.node.parent is None else Handle(self.node.parent, self.opened)
 
@@ -102,7 +109,12 @@ def test_the_title_is_the_value_trimmed_and_the_first_text_box_beside_the_group_
     assert read(view(edit_before=[Node(EDIT, "Find", value="Earlier box")])) == "Earlier box"
 
 
-@pytest.mark.parametrize("button", ["Resume", "stop", "Stop ", "Stopped", ""])
+@pytest.mark.parametrize("button", ["Stop", "Stop transcription", "Stop recording", "stop", " Stop ", "STOP: 12 min"])
+def test_a_stop_button_counts_however_the_rest_of_it_is_worded(button):
+    assert read(view(button=button)) == "Design review"
+
+
+@pytest.mark.parametrize("button", ["Resume", "Resume transcription", "Stopped", "Unstoppable", "Don't stop", "", None])
 def test_only_a_stop_button_says_it_is_transcribing(button):
     assert read(view(button=button)) is None
 
@@ -149,6 +161,17 @@ def test_a_group_with_no_parent_or_no_title_box_beside_it_is_no_title():
 
     assert note_title(Lone(Node(50032, "Granola", children=[group]), opened)) is None
     assert read(Node(50032, "Granola", children=[group])) is None
+
+
+def test_the_buttons_are_released_when_one_cannot_be_read(monkeypatch):
+    def broken(self):
+        raise OSError("the button has gone")
+
+    monkeypatch.setattr(Handle, "name", broken)
+    opened = []
+    with pytest.raises(OSError):
+        note_title(Handle(view(), opened))
+    assert len(opened) == 5 and all(handle.released for handle in opened[1:])
 
 
 # Real windows
@@ -324,6 +347,34 @@ def read_window(hwnd):
 
 def test_a_real_window_being_transcribed_gives_the_title_of_its_note(window):
     assert read_window(window()) == "Design review"
+
+
+def test_a_real_window_whose_button_says_stop_transcription_counts_too(window):
+    assert read_window(window(button="Stop transcription")) == "Design review"
+
+
+def test_every_button_of_a_real_window_is_found_and_an_empty_search_or_a_lost_element_finds_none(window, monkeypatch):
+    hwnd = window(button="Stop transcription")
+    real = granola_window._returned
+
+    def read():
+        with granola_window._apartment(), Automation() as automation, automation.from_handle(hwnd) as element:
+            with element.find_first(SCOPE_DESCENDANTS, GROUP, CONTROLS) as group:
+                buttons = group.find_all(SCOPE_DESCENDANTS, BUTTON)
+                names = [button.name() for button in buttons]
+                for button in buttons:
+                    button.release()
+                calls = []
+
+                def lose(which):
+                    """Hand back nothing from call ``which``: 2 is the search itself, 3 its first result."""
+                    calls.clear()
+                    monkeypatch.setattr(granola_window, "_returned", lambda call: calls.append(1) or (None if len(calls) == which else real(call)))
+                    return group.find_all(SCOPE_DESCENDANTS, BUTTON)
+
+                return names, lose(2), lose(3)
+
+    assert on_a_thread(read) == (["Stop transcription"], [], [])
 
 
 def test_the_per_window_reading_works_on_a_given_handle(window):
@@ -543,3 +594,20 @@ def test_a_second_timeout_after_a_recovery_warns_again(check, caplog):
 def test_a_check_gets_about_three_seconds_by_default():
     assert granola_window.CHECK_TIMEOUT_SECONDS == 3.0
     assert recording_title.__defaults__ == (granola_window.CHECK_TIMEOUT_SECONDS,)
+
+
+# Whether Granola is recording at all
+
+@pytest.mark.parametrize(("recording", "expected"), [({5, 8}, True), ({5}, False), (set(), False)])
+def test_granola_is_using_the_microphone_when_one_of_its_processes_is(monkeypatch, recording, expected):
+    monkeypatch.setattr(granola_window, "capture_pids", lambda: recording)
+    monkeypatch.setattr(granola_window, "pids_named", lambda name: [7, 8] if name == "Granola.exe" else [5])
+    assert granola_window.using_microphone() is expected
+
+
+def test_a_microphone_that_cannot_be_asked_about_is_not_in_use(monkeypatch):
+    def broken():
+        raise OSError("no audio engine")
+
+    monkeypatch.setattr(granola_window, "capture_pids", broken)
+    assert granola_window.using_microphone() is False

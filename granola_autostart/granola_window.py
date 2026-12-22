@@ -1,7 +1,7 @@
 """Which note Granola's own window shows as being transcribed, read the way a screen reader reads it, through
 Windows UI Automation (UIA). Granola is Electron, and its window exposes a ``Meeting controls`` group beside the note's
-title, with a ``Stop`` button in it while that note is being transcribed. This reads only the title and that button,
-never the notes or the transcript.
+title, with a button in it that starts with the word Stop while that note is being transcribed. This reads only the
+title and the names of those buttons, never the notes or the transcript.
 
 UIA calls can hang when the app they ask has, so they run on a worker thread of their own, and a check gives up after
 a few seconds. The UIA layer is ctypes over COM's vtables, so the app needs no extra package. Every COM pointer is
@@ -12,12 +12,13 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import logging
+import re
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from ctypes import wintypes
 from typing import Protocol
 
-from .calls import pids_named, window_handles
+from .calls import capture_pids, pids_named, window_handles
 
 log = logging.getLogger("granola_autostart")
 
@@ -25,7 +26,9 @@ CHECK_TIMEOUT_SECONDS = 3.0
 GRANOLA_EXE = "Granola.exe"
 WINDOW_CLASSES = frozenset({"Chrome_WidgetWin_1"})  # Electron's top-level windows, of which Granola has several
 CONTROLS_NAME = "Meeting controls"
-STOP_NAME = "Stop"  # while it transcribes; it reads "Resume" afterwards
+# While it transcribes: "Stop", or "Stop transcription" since Granola 7.1018. Only the first word is matched, so another
+# rewording of the rest still counts. Afterwards the button reads "Resume".
+STOP_NAME = re.compile(r"\s*stop\b", re.IGNORECASE)
 
 # UI Automation's ids: tree scopes, control types, and the properties used.
 SCOPE_CHILDREN = 2
@@ -40,7 +43,8 @@ VT_I4, VT_BSTR = 3, 8
 RELEASE = 2
 AUTOMATION_ELEMENT_FROM_HANDLE, AUTOMATION_CONTROL_VIEW_WALKER = 6, 14
 AUTOMATION_PROPERTY_CONDITION, AUTOMATION_AND_CONDITION = 23, 25
-ELEMENT_FIND_FIRST, ELEMENT_PROPERTY_VALUE = 5, 10
+ELEMENT_FIND_FIRST, ELEMENT_FIND_ALL, ELEMENT_PROPERTY_VALUE = 5, 6, 10
+ARRAY_LENGTH, ARRAY_ELEMENT = 3, 4
 WALKER_PARENT = 3
 
 
@@ -136,6 +140,28 @@ class Element(_ComObject):
             )
         return None if found is None else Element(found, self._automation)
 
+    def find_all(self, scope: int, control_type: int) -> list[Element]:
+        """Every element of that control type in ``scope``, in tree order. The caller releases each of them."""
+        with self._automation.condition(control_type) as condition:
+            found = _returned(
+                lambda out: self.call(
+                    ELEMENT_FIND_ALL, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)], scope, condition.address, out
+                )
+            )
+        if found is None:
+            return []
+        elements: list[Element] = []
+        with _ComObject(found) as array:
+            length = ctypes.c_int()
+            array.call(ARRAY_LENGTH, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(length))
+            for index in range(length.value):
+                address = _returned(
+                    lambda out, index=index: array.call(ARRAY_ELEMENT, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)], index, out)
+                )
+                if address is not None:
+                    elements.append(Element(address, self._automation))
+        return elements
+
     def parent(self) -> Element | None:
         with self._automation.control_view_walker() as walker:
             found = _returned(
@@ -143,10 +169,17 @@ class Element(_ComObject):
             )
         return None if found is None else Element(found, self._automation)
 
+    def name(self) -> str | None:
+        """The element's Name, which for a button is its label."""
+        return self._text(NAME_PROPERTY)
+
     def value(self) -> str | None:
         """The element's Value, which for a text box is its text, or None when it has no string value."""
+        return self._text(VALUE_PROPERTY)
+
+    def _text(self, prop: int) -> str | None:
         variant = VARIANT()
-        self.call(ELEMENT_PROPERTY_VALUE, [ctypes.c_int, ctypes.POINTER(VARIANT)], VALUE_PROPERTY, ctypes.byref(variant))
+        self.call(ELEMENT_PROPERTY_VALUE, [ctypes.c_int, ctypes.POINTER(VARIANT)], prop, ctypes.byref(variant))
         try:
             pointer = variant.value.pointer
             return ctypes.wstring_at(pointer) if variant.vt == VT_BSTR and pointer else None
@@ -225,7 +258,11 @@ class WindowElement(Protocol):
 
     def find_first(self, scope: int, control_type: int, name: str | None = None) -> WindowElement | None: ...
 
+    def find_all(self, scope: int, control_type: int) -> Sequence[WindowElement]: ...
+
     def parent(self) -> WindowElement | None: ...
+
+    def name(self) -> str | None: ...
 
     def value(self) -> str | None: ...
 
@@ -236,6 +273,16 @@ class WindowElement(Protocol):
     def __exit__(self, *_exc) -> None: ...
 
 
+def _shows_stop(group: WindowElement) -> bool:
+    """Whether one of the note's controls is the button that stops transcribing it."""
+    buttons = group.find_all(SCOPE_DESCENDANTS, BUTTON)
+    try:
+        return any(STOP_NAME.match(button.name() or "") for button in buttons)
+    finally:
+        for button in buttons:
+            button.release()
+
+
 def note_title(window: WindowElement) -> str | None:
     """The title of the note this window shows as being transcribed, or None for any other state of it: no note open, a
     note that isn't recording (its button reads Resume), or a title that is blank. The title is the first text box
@@ -244,10 +291,8 @@ def note_title(window: WindowElement) -> str | None:
     if group is None:
         return None
     with group:
-        stop = group.find_first(SCOPE_DESCENDANTS, BUTTON, STOP_NAME)
-        if stop is None:
+        if not _shows_stop(group):
             return None
-        stop.release()
         parent = group.parent()
         if parent is None:
             return None
@@ -330,6 +375,16 @@ def recording_title(timeout: float = CHECK_TIMEOUT_SECONDS) -> str | None:
     except Exception:
         log.debug("could not check Granola's window", exc_info=True)
         return None
+
+
+def using_microphone() -> bool:
+    """Whether Granola is recording from a microphone now, so it is taking notes for something, though this can't say
+    for what. False when that can't be found out. It never raises."""
+    try:
+        return not capture_pids().isdisjoint(pids_named(GRANOLA_EXE))
+    except Exception:
+        log.debug("could not check whether Granola is using the microphone", exc_info=True)
+        return False
 
 
 def _check(windows: list[int], found: list[str | None]) -> None:
