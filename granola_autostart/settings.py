@@ -134,6 +134,9 @@ class Calendar:
     # knows, plus Settings.user_email. A list is exactly those addresses, so aliases work, and an empty one
     # checks no declines at all.
     declined_by: tuple[str, ...] | None = None
+    # Skip meetings with nobody else on the invite. Off to start with, and per calendar: events made on a calendar such
+    # as "Granola watch", to start notes on purpose, have no guests either.
+    skip_solo: bool = False
 
 
 def clean_addresses(values, *, lower: bool = False) -> tuple[str, ...] | None:
@@ -198,6 +201,7 @@ class Settings:
                     "address_protected": protect(calendar.url),
                     "enabled": calendar.enabled,
                     "declined_by": None if calendar.declined_by is None else list(calendar.declined_by),
+                    "skip_solo": calendar.skip_solo,
                 }
                 for calendar in self.distinct_calendars()
             ],
@@ -347,6 +351,7 @@ def _calendar(entry, where: str) -> Calendar:
         _decrypt(token.strip(), "calendars"),
         enabled=_flag(entry, "enabled", default=True, label=f"{where}.enabled"),
         declined_by=clean_declined_by(declined),
+        skip_solo=_flag(entry, "skip_solo", label=f"{where}.skip_solo"),
     )
 
 

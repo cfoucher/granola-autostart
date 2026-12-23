@@ -546,6 +546,8 @@ def test_a_change_to_the_calendars_their_switches_or_declined_addresses_starts_t
     assert cache.invalidated == 3
     settings = reload(settings, Calendar(work, declined_by=("me@example.com", "alias@example.ca")), Calendar(home, enabled=False), user_email="old@example.com")
     assert cache.invalidated == 4  # the old typed address still counts for automatic calendars
+    reload(settings, *(dataclasses.replace(calendar, skip_solo=True) for calendar in settings.calendars), user_email="old@example.com")
+    assert cache.invalidated == 5
 
 
 class Notifier:
@@ -998,3 +1000,14 @@ def test_a_card_that_cannot_run_still_gives_way_to_granola_taking_notes(gate):
     world["recordings"] = [None, "Design review"]
     state = run()
     assert launches == [] and state.active_launch.opened
+
+
+@pytest.mark.parametrize(("recordings", "microphone", "warned"), [([], True, True), ([], False, False), (["Design review"], True, False)])
+def test_the_log_says_so_when_granola_records_but_its_window_does_not_show_what(gate, monkeypatch, caplog, recordings, microphone, warned):
+    world, _launches, run = gate
+    world["recordings"] = recordings
+    monkeypatch.setattr(watcher.granola_window, "using_microphone", lambda: microphone)
+    with caplog.at_level(logging.INFO, logger="granola_autostart"):
+        run()
+    assert ("doesn't show which note" in caplog.text) is warned
+    assert len(world["asked"]) == (1 if warned or not microphone else 0)  # the card still comes up

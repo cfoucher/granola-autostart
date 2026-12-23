@@ -243,7 +243,7 @@ def reload_settings(control: Control, current: Settings, cache: CalendarCache) -
         return current
     control.config_error = None
     fresh.dry_run = fresh.dry_run or control.force_dry_run
-    # Anything that changes which meetings count: a calendar's address, switch or declined addresses, the old
+    # Anything that changes which meetings count: a calendar's address, switches or declined addresses, the old
     # extra address, or the skip words.
     if (fresh.distinct_calendars(), fresh.user_email, fresh.ignore_title_substrings) != (
         current.distinct_calendars(),
@@ -426,6 +426,9 @@ def handle_prompt(prompt: Prompt, settings: Settings, control: Control, state_lo
         hold_card(prompt, control, "Granola is still taking notes for another meeting in an earlier call")
         return
     control.held = None
+    if recording is None and granola_window.using_microphone():
+        # Another note is open in Granola, its window is closed, or an update changed it so the check needs fixing.
+        log.warning("Granola is using the microphone, but its window doesn't show which note it is transcribing; showing the card")
     if prompt.choices:
         log.info("countdown for %s (%s), %s meetings", prompt.title, prompt.kind, len(prompt.choices))
     else:
