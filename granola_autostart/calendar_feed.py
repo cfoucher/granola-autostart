@@ -357,12 +357,18 @@ def _address(person) -> str:
     return str(person).split(":", 1)[-1].strip().casefold()
 
 
+def _is_room(person) -> bool:
+    """A room or equipment. Outlook may leave out CUTYPE, which says so, and only give them the role of a non-participant."""
+    kind = str(person.params.get("CUTYPE", "")).upper()
+    return kind in {"ROOM", "RESOURCE"} or str(person.params.get("ROLE", "")).upper() == "NON-PARTICIPANT"
+
+
 def _people(component) -> set[str]:
     """The addresses of everyone on the invite, whatever they answered. The organizer counts, because Outlook doesn't list
     them as an attendee too. Rooms, equipment and calendars don't."""
     organizer = component.get("organizer")
     invited = [*_attendees(component), *([] if organizer is None else [organizer])]
-    people = {_address(person) for person in invited if str(person.params.get("CUTYPE", "")).upper() not in {"ROOM", "RESOURCE"}}
+    people = {_address(person) for person in invited if not _is_room(person)}
     return {address for address in people if address and not address.endswith(NOT_PEOPLE)}
 
 
