@@ -532,6 +532,8 @@ ME, ANA = "ATTENDEE:mailto:me@example.com", "ATTENDEE;PARTSTAT=DECLINED:mailto:a
         ((ME, "ORGANIZER:mailto:Me@example.com"), True),  # the same person twice
         ((ME, "ATTENDEE;CUTYPE=RESOURCE:mailto:room4@example.com"), True),
         ((ME, "ATTENDEE:mailto:c_1@resource.calendar.google.com", "ORGANIZER:mailto:x@group.calendar.google.com"), True),
+        ((ME, "ATTENDEE;ROLE=NON-PARTICIPANT:mailto:room4@example.com"), True),  # how Outlook may list a room
+        ((ME, "ATTENDEE;ROLE=OPT-PARTICIPANT:mailto:ana@example.com"), False),  # optional, but on the invite
         ((ME, ANA), False),  # declined, but on the invite
         ((ME, "ORGANIZER:mailto:ana@example.com"), False),  # Outlook lists the organizer only here
     ],
