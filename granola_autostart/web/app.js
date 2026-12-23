@@ -317,7 +317,7 @@ function calendarRow(c, at, all) {
   </div>`;
 }
 
-// An open row: who it skips declines for, then Test and Remove calendar.
+// An open row: who it skips declines for, whether it skips solo meetings, then Test and Remove calendar.
 function rowDetail(c) {
   const confirming = ui.confirmRemove === c.id;
   const buttons = confirming
@@ -336,6 +336,11 @@ function rowDetail(c) {
     });
   return `<div id="cal-detail-${c.id}" class="detail" role="group" aria-label="Settings for ${esc(c.name)}">
     ${addresses}
+    <div class="stack">
+      <div class="row between"><div id="solo-name-${c.id}" class="label sm">Skip meetings with only you on the invite</div>
+        ${toggle(`solo-switch-${c.id}`, `aria-labelledby="solo-name-${c.id}" aria-describedby="solo-note-${c.id}"`, c.skip_solo, "toggleSolo", `data-id="${c.id}"`)}</div>
+      <p id="solo-note-${c.id}" class="small muted">Includes events that list no guests. Some calendars, such as published Outlook ones, may leave guests out, so check with Test. A call you join meanwhile still gets a card.</p>
+    </div>
     <div class="row">${buttons}</div>
     ${testOutcome(ui.tests[c.id])}
   </div>`;
@@ -776,6 +781,14 @@ const actions = {
     const calendar = data.settings && data.settings.calendars.find((c) => c.id === d.id);
     if (!calendar) return;
     data = await api().set_calendar_enabled(d.id, !calendar.enabled);
+    render();
+  },
+  toggleSolo: async (d) => {
+    const calendar = data.settings && data.settings.calendars.find((c) => c.id === d.id);
+    if (!calendar) return;
+    data = await api().set_skip_solo(d.id, !calendar.skip_solo);
+    // The Test result shown was for the old choice, so it goes.
+    delete ui.tests[d.id];
     render();
   },
   // The row stays open or closed as it was, with its Test result, which the page keeps by its id. The focus stays on the

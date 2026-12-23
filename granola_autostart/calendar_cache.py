@@ -66,6 +66,7 @@ def load_feeds(now: datetime, settings: Settings, owners: dict[str, str | None])
                 now + timedelta(hours=36),
                 ignore_title_substrings=settings.ignore_title_substrings,
                 user_emails=declined_addresses(calendar.declined_by, owners.get(url), known, settings.user_email),
+                skip_solo=calendar.skip_solo,
                 keep_skipped=True,
             )
             name = result.names.get(url) or ""
