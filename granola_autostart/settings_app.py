@@ -138,12 +138,17 @@ def update_view(state: updates.UpdateState, now: datetime) -> dict:
 
 
 def summarize_feed(
-    text: str, settings: Settings, known_owners: list[str | None], now: datetime, declined_by: tuple[str, ...] | None = None
+    text: str,
+    settings: Settings,
+    known_owners: list[str | None],
+    now: datetime,
+    declined_by: tuple[str, ...] | None = None,
+    skip_solo: bool = False,
 ) -> dict:
     """What a Test shows: the calendar's name, how many meetings in the next day, and the next few.
 
     It filters the way the watcher does for this calendar, with its ``declined_by`` list or, when that is
-    None, its automatic addresses, so Test agrees with what the watcher will start notes for. The result
+    None, its automatic addresses, and its ``skip_solo``, so Test agrees with what the watcher will start notes for. The result
     also has the ``declined`` addresses in use, the ``note`` for them (see address_note), ``older``
     (see adds_older_address), and ``lent`` (see calendars_lent).
     """
@@ -153,7 +158,15 @@ def summarize_feed(
     words = settings.ignore_title_substrings
     note = address_note(declined_by, owner, known_owners, settings.user_email)
     addresses = declined_addresses(declined_by, owner, known_owners, settings.user_email)
-    events = events_between(text, now, now + timedelta(days=1), ignore_title_substrings=words, user_emails=addresses, keep_skipped=True)
+    events = events_between(
+        text,
+        now,
+        now + timedelta(days=1),
+        ignore_title_substrings=words,
+        user_emails=addresses,
+        skip_solo=skip_solo,
+        keep_skipped=True,
+    )
     events = [event for event in events if event.start >= now]
     meetings = [{"time": when(event.start, now), "title": event.summary, "skipped": _skip_reason(event, words)} for event in events[:4]]
     return {
@@ -203,6 +216,8 @@ def calendars_lent(note: str, known_owners: Iterable[str | None]) -> int:
 def _skip_reason(event, words: Iterable[str]) -> str | None:
     if not event.skipped:
         return None
+    if event.solo:
+        return "Skipped, nobody else is invited"
     word = skip_word(event.summary, words)  # None when the word sat past where the title was shortened
     return f"Skipped, title contains “{word}”" if word else "Skipped by a skip word"
 
@@ -303,6 +318,7 @@ class Api:
                     "note": note,
                     "older": older,  # see adds_older_address
                     "lent": calendars_lent(note, owners),  # see calendars_lent
+                    "skip_solo": calendar.skip_solo,
                 }
             )
         idle_minutes = min(IDLE_CHOICES, key=lambda choice: abs(choice * 60 - settings.idle_seconds))
@@ -395,9 +411,9 @@ class Api:
 
     def test_calendar(self, calendar_id: str) -> dict:
         calendar = self._calendar_for(calendar_id)
-        return self._test(calendar.url, calendar.declined_by) if calendar else {"ok": False, "error": "That calendar was removed."}
+        return self._test(calendar.url, calendar.declined_by, calendar.skip_solo) if calendar else {"ok": False, "error": "That calendar was removed."}
 
-    def _test(self, url: str, declined_by: tuple[str, ...] | None) -> dict:
+    def _test(self, url: str, declined_by: tuple[str, ...] | None, skip_solo: bool = False) -> dict:
         try:
             cleaned = normalize_feed_url(url)
         except ValueError:
@@ -411,7 +427,7 @@ class Api:
             return {"ok": False, "error": f"Couldn't download that address ({describe_error(error)})."}
         try:
             owners = _owners(settings, read_status(status_path()).feeds)
-            return summarize_feed(text, settings, owners, datetime.now().astimezone(), declined_by)
+            return summarize_feed(text, settings, owners, datetime.now().astimezone(), declined_by, skip_solo)
         except Exception as error:
             log.warning("test could not read the calendar (%s)", type(error).__name__)
             return {"ok": False, "error": "That address returned a calendar this app couldn't read."}
@@ -439,6 +455,11 @@ class Api:
     def set_calendar_enabled(self, calendar_id: str, on: bool) -> dict:
         settings = load_settings()
         return self._save_calendar(settings, _find(settings, calendar_id), enabled=bool(on))
+
+    def set_skip_solo(self, calendar_id: str, on: bool) -> dict:
+        """A calendar's "Skip meetings with only you on the invite" switch."""
+        settings = load_settings()
+        return self._save_calendar(settings, _find(settings, calendar_id), skip_solo=bool(on))
 
     def move_calendar(self, calendar_id: str, step: int) -> dict:
         """Move a calendar one place up (``step`` -1) or down (1) in the saved order, which is the order the page lists

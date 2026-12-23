@@ -519,3 +519,36 @@ def test_a_floating_time_the_pc_cannot_place_keeps_todays_offset(monkeypatch):
     start = datetime(2026, 10, 27, tzinfo=timezone.utc)
     events = events_between(FLOATING, start, start + timedelta(days=10))
     assert [event.start.replace(tzinfo=None) for event in events] == [datetime(2026, 10, 28, 12), datetime(2026, 11, 4, 12)]
+
+
+ME, ANA = "ATTENDEE:mailto:me@example.com", "ATTENDEE;PARTSTAT=DECLINED:mailto:ana@example.com"
+
+
+@pytest.mark.parametrize(
+    ("invite", "solo"),
+    [
+        ((), True),
+        ((ME,), True),
+        ((ME, "ORGANIZER:mailto:Me@example.com"), True),  # the same person twice
+        ((ME, "ATTENDEE;CUTYPE=RESOURCE:mailto:room4@example.com"), True),
+        ((ME, "ATTENDEE:mailto:c_1@resource.calendar.google.com", "ORGANIZER:mailto:x@group.calendar.google.com"), True),
+        ((ME, ANA), False),  # declined, but on the invite
+        ((ME, "ORGANIZER:mailto:ana@example.com"), False),  # Outlook lists the organizer only here
+    ],
+)
+def test_a_solo_meeting_has_at_most_one_person_on_the_invite_and_is_skipped_only_when_asked(invite, solo):
+    lines = "".join(f"{line}\n" for line in invite)
+    text = (
+        "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:a@google.com\nSUMMARY:Deck\n"
+        f"DTSTART:20261028T170000Z\nDTEND:20261028T173000Z\n{lines}END:VEVENT\nEND:VCALENDAR\n"
+    )
+    start = datetime(2026, 10, 28, 16, 0, tzinfo=timezone.utc)
+    end = start + timedelta(hours=4)
+    [event] = events_between(text, start, end, skip_solo=True, keep_skipped=True)
+    assert (event.skipped, event.solo) == (solo, solo)
+    assert len(events_between(text, start, end, skip_solo=True)) == (0 if solo else 1)
+    [event] = events_between(text, start, end)
+    assert (event.skipped, event.solo) == (False, False)
+    # A skip word is the reason when there are both, so a call during the meeting is skipped too.
+    [event] = events_between(text, start, end, ignore_title_substrings=("deck",), skip_solo=True, keep_skipped=True)
+    assert (event.skipped, event.solo) == (True, False)

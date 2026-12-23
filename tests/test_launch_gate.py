@@ -546,6 +546,8 @@ def test_a_change_to_the_calendars_their_switches_or_declined_addresses_starts_t
     assert cache.invalidated == 3
     settings = reload(settings, Calendar(work, declined_by=("me@example.com", "alias@example.ca")), Calendar(home, enabled=False), user_email="old@example.com")
     assert cache.invalidated == 4  # the old typed address still counts for automatic calendars
+    reload(settings, *(dataclasses.replace(calendar, skip_solo=True) for calendar in settings.calendars), user_email="old@example.com")
+    assert cache.invalidated == 5
 
 
 class Notifier:

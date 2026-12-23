@@ -243,7 +243,7 @@ def reload_settings(control: Control, current: Settings, cache: CalendarCache) -
         return current
     control.config_error = None
     fresh.dry_run = fresh.dry_run or control.force_dry_run
-    # Anything that changes which meetings count: a calendar's address, switch or declined addresses, the old
+    # Anything that changes which meetings count: a calendar's address, switches or declined addresses, the old
     # extra address, or the skip words.
     if (fresh.distinct_calendars(), fresh.user_email, fresh.ignore_title_substrings) != (
         current.distinct_calendars(),
