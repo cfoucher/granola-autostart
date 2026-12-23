@@ -1471,3 +1471,12 @@ def test_after_a_long_stop_no_saved_call_is_offered_since_another_could_have_beg
     assert state.call_ids(seen + CALLS_KEPT_FOR + timedelta(seconds=1)) == []
     assert state.call_ids(seen) == ["meet:shift:5", "teams:7"]
     assert state.call_ids(seen - timedelta(seconds=1)) == []  # the clock went back: how long the stop was isn't known
+
+
+def test_a_solo_meeting_never_prompts_but_a_call_joined_during_it_does_as_its_own():
+    solo = event("Write the deck", skipped=True, solo=True)
+    prompt, state = decide(snap(events=(solo,)))
+    assert prompt is None
+    prompt, _state = decide(zoom_join(title="Quick chat", events=(solo,)), state)
+    assert prompt is not None
+    assert (prompt.kind, prompt.title, prompt.keys) == ("call", "Quick chat", ("zoom:9:100",))

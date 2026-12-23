@@ -67,3 +67,14 @@ def test_the_meetings_a_calendar_has_in_the_next_day_leave_out_skipped_ones():
         return CalendarEvent(id=event_id, summary=event_id, start=soon, end=soon + timedelta(minutes=30), **marks)
 
     assert meetings_next_day([event("a"), event("b", skipped=True)], now) == 1
+
+
+def test_a_solo_copy_of_a_meeting_gives_way_to_one_that_is_not_skipped():
+    start = datetime(2026, 10, 29, 17, 0, tzinfo=timezone.utc)
+    kept = CalendarEvent(id="abc", summary="Launcher", start=start, end=start + timedelta(minutes=30), calendar_rank=1)
+    solo = replace(kept, skipped=True, solo=True, calendar_rank=0)
+    assert merge_events([solo], [kept]) == [kept]
+    assert merge_events([kept], [solo]) == [kept]
+    assert merge_events([solo], [replace(solo, calendar_rank=1)]) == [solo]
+    worded = replace(kept, skipped=True)
+    assert merge_events([worded], [kept]) == [worded]  # a skip word isn't a matter of which calendar
