@@ -154,12 +154,17 @@ class Element(_ComObject):
         with _ComObject(found) as array:
             length = ctypes.c_int()
             array.call(ARRAY_LENGTH, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(length))
-            for index in range(length.value):
-                address = _returned(
-                    lambda out, index=index: array.call(ARRAY_ELEMENT, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)], index, out)
-                )
-                if address is not None:
-                    elements.append(Element(address, self._automation))
+            try:
+                for index in range(length.value):
+                    address = _returned(
+                        lambda out, index=index: array.call(ARRAY_ELEMENT, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)], index, out)
+                    )
+                    if address is not None:
+                        elements.append(Element(address, self._automation))
+            except BaseException:
+                for element in elements:  # the caller never gets these to release
+                    element.release()
+                raise
         return elements
 
     def parent(self) -> Element | None:

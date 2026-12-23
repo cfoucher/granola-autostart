@@ -252,8 +252,9 @@ class TestWindow:
 
     __test__ = False  # not a test class, for all it is named so
 
-    def __init__(self, window_class, controls, button, title, visible=True):
+    def __init__(self, window_class, controls, button, title, visible=True, second_button=None):
         self.window_class, self.controls, self.button, self.title, self.visible = window_class, controls, button, title, visible
+        self.second_button = second_button
         self.hwnd = self.error = None
         self.ready = threading.Event()
         self.thread = threading.Thread(target=self._run, name="test-window", daemon=True)
@@ -283,6 +284,8 @@ class TestWindow:
             top = self._create(self.window_class, "Test note view", style, None, instance, -30000, -30000, 400, 200, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
             group = self._create("BUTTON", self.controls, WS_CHILD | WS_VISIBLE | BS_GROUPBOX, top, instance, 5, 5, 200, 80)
             self._create("BUTTON", self.button, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, group, instance, 10, 25, 80, 30)
+            if self.second_button is not None:
+                self._create("BUTTON", self.second_button, WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, group, instance, 100, 25, 80, 30)
             self._create("EDIT", self.title, WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, top, instance, 5, 100, 300, 24)
             if self.visible:
                 user32.ShowWindow(top, SW_SHOWNA)
@@ -311,9 +314,9 @@ def window():
     """``make(...)`` creates a window and returns its handle; every one is closed afterwards."""
     made = []
 
-    def make(controls=CONTROLS, button=STOP, title="Design review", window_class=None, visible=True):
+    def make(controls=CONTROLS, button=STOP, title="Design review", window_class=None, visible=True, second_button=None):
         window_class = window_class or f"GranolaAutostartTestWindow{os.getpid()}x{len(made)}"
-        made.append(TestWindow(window_class, controls, button, title, visible).start())
+        made.append(TestWindow(window_class, controls, button, title, visible, second_button).start())
         return made[-1].hwnd
 
     yield make
@@ -375,6 +378,36 @@ def test_every_button_of_a_real_window_is_found_and_an_empty_search_or_a_lost_el
                 return names, lose(2), lose(3)
 
     assert on_a_thread(read) == (["Stop transcription"], [], [])
+
+
+def test_elements_already_found_are_released_when_a_later_one_cannot_be_read(window, monkeypatch):
+    hwnd = window(second_button="My notes")  # a second result, to fail on
+    real_returned, real_release = granola_window._returned, granola_window.Element.release
+    released = []
+
+    def read():
+        with granola_window._apartment(), Automation() as automation, automation.from_handle(hwnd) as element:
+            calls = []
+
+            def returned(call):
+                calls.append(1)
+                if len(calls) == 4:  # after the condition, the search, and its first result
+                    raise OSError("the window has gone")
+                return real_returned(call)
+
+            def release(each):
+                released.append(each)
+                real_release(each)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(granola_window, "_returned", returned)
+                patch.setattr(granola_window.Element, "release", release)
+                with pytest.raises(OSError, match="the window has gone"):
+                    element.find_all(SCOPE_DESCENDANTS, BUTTON)
+            return len(calls)
+
+    assert on_a_thread(read) == 4
+    assert len(released) == 1 and released[0].address is None
 
 
 def test_the_per_window_reading_works_on_a_given_handle(window):
