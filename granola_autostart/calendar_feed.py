@@ -20,6 +20,8 @@ log = logging.getLogger("granola_autostart")
 MAX_FEED_BYTES = 64 * 1024 * 1024
 PREFILTER_MARGIN = timedelta(days=7)
 DEFAULT_MEETING_LENGTH = timedelta(hours=1)
+# Google's addresses for calendars, rooms and equipment, which can be on an invite but aren't people.
+NOT_PEOPLE = ("@group.calendar.google.com", "@resource.calendar.google.com")
 _EMAIL = re.compile(r"[^@\s:;]+@[^@\s:;]+\.[^@\s:;]+")
 
 
@@ -29,8 +31,12 @@ class CalendarEvent:
     summary: str
     start: datetime
     end: datetime
-    # Its title has a skip word. It never prompts, but a call joined during it is not asked about either.
+    # Its title has a skip word, or it is ``solo``. It never prompts, and a call joined during one with a skip word is not
+    # asked about either.
     skipped: bool = False
+    # Skipped only because nobody else is on the invite. A call joined during it is probably with somebody, so it is still
+    # asked about, as a call of its own.
+    solo: bool = False
     guests: int = 0  # how many ATTENDEE entries it has: a meeting with none is likelier a reminder than a meeting
     # Where it came from, set once the calendar is known (calendar_cache.load_feeds): its place in the Calendars list, 0
     # for the top, and the calendar's own name.
@@ -54,11 +60,14 @@ def merge_events(*groups: list[CalendarEvent]) -> list[CalendarEvent]:
     declined, so a meeting starts notes when any calendar it is on kept it.
 
     The first copy stays, so the groups must come in the order of the Calendars list: the copy kept is the one on the
-    calendar highest in it, and that is the calendar the meeting is ranked by."""
+    calendar highest in it, and that is the calendar the meeting is ranked by. A solo copy gives way to one that isn't
+    skipped: its calendar may skip solo meetings when the other doesn't, or may not list the guests."""
     by_key: dict[str, CalendarEvent] = {}
     for events in groups:
         for event in events:
-            by_key.setdefault(event.key(), event)
+            kept = by_key.setdefault(event.key(), event)
+            if kept.solo and not event.skipped:
+                by_key[event.key()] = event
     return sorted(by_key.values(), key=lambda event: event.start)
 
 
@@ -222,9 +231,11 @@ def events_between(
     *,
     ignore_title_substrings: tuple[str, ...] = (),
     user_emails: Collection[str] = frozenset(),
+    skip_solo: bool = False,
     keep_skipped: bool = False,
 ) -> list[CalendarEvent]:
-    """Meetings in the window. With ``keep_skipped``, ones with a skip word stay in, marked ``skipped``.
+    """Meetings in the window. With ``keep_skipped``, skipped ones stay in, marked ``skipped``: those with a skip
+    word, and with ``skip_solo`` those with nobody else on the invite.
 
     ``user_emails`` are the addresses a decline is looked for in, in lower case: meetings declined by one of them are left out.
     """
@@ -246,6 +257,7 @@ def events_between(
             local_zone=local_zone,
             ignore_title_substrings=ignore_title_substrings,
             user_emails=user_emails,
+            skip_solo=skip_solo,
             series_uids=series_uids,
         )
         if event is None or event.end <= event.start:
@@ -285,6 +297,7 @@ def _component_to_event(
     local_zone,
     ignore_title_substrings: tuple[str, ...],
     user_emails: frozenset[str],
+    skip_solo: bool,
     series_uids: set[str],
 ) -> CalendarEvent | None:
     status = str(component.get("status") or "").strip().upper()
@@ -298,7 +311,8 @@ def _component_to_event(
     start = _as_aware(start_value, local_zone)
     end = _as_aware(end_value, local_zone)
     summary = str(component.get("summary") or "").strip() or "Meeting"
-    skipped = skip_word(summary, ignore_title_substrings) is not None
+    has_word = skip_word(summary, ignore_title_substrings) is not None
+    solo = skip_solo and not has_word and len(_people(component)) <= 1
     uid = str(component.get("uid") or "").strip()
     if not uid:
         uid = f"{summary}-{start.isoformat()}"
@@ -309,7 +323,8 @@ def _component_to_event(
         summary=summary[:200],
         start=start,
         end=end,
-        skipped=skipped,
+        skipped=has_word or solo,
+        solo=solo,
         guests=len(_attendees(component)),
     )
 
@@ -337,11 +352,25 @@ def _attendees(component) -> list:
     return attendees if isinstance(attendees, list) else [attendees]
 
 
+def _address(person) -> str:
+    """An ATTENDEE's or ORGANIZER's email address, in lower case."""
+    return str(person).split(":", 1)[-1].strip().casefold()
+
+
+def _people(component) -> set[str]:
+    """The addresses of everyone on the invite, whatever they answered. The organizer counts, because Outlook doesn't list
+    them as an attendee too. Rooms, equipment and calendars don't."""
+    organizer = component.get("organizer")
+    invited = [*_attendees(component), *([] if organizer is None else [organizer])]
+    people = {_address(person) for person in invited if str(person.params.get("CUTYPE", "")).upper() not in {"ROOM", "RESOURCE"}}
+    return {address for address in people if address and not address.endswith(NOT_PEOPLE)}
+
+
 def _declined(component, user_emails: frozenset[str]) -> bool:
     if not user_emails:
         return False
     for attendee in _attendees(component):
-        email = str(attendee).split(":", 1)[-1].strip().casefold()
+        email = _address(attendee)
         partstat = str(attendee.params.get("PARTSTAT", "")).upper()
         if email in user_emails and partstat == "DECLINED":
             return True

@@ -514,3 +514,12 @@ def test_changing_calendars_downloads_again_at_once_even_after_a_fresh_download(
     cache.invalidate(settings.calendar_urls())
     cache.current(NOW, settings)
     assert len(downloads.started) == 2
+
+
+def test_only_the_calendar_that_skips_solo_meetings_skips_them(feeds):
+    feeds[WATCH] = WATCH_ICS.replace("PARTSTAT=DECLINED", "PARTSTAT=ACCEPTED")
+    settings = Settings(calendars=(Calendar(MAIN, skip_solo=True), Calendar(WATCH)))
+    loaded = calendar_cache.load_feeds(NOW, settings, {})
+    [main], [watch] = loaded.events[MAIN], loaded.events[WATCH]
+    assert (main.skipped, main.solo) == (True, True)
+    assert (watch.skipped, watch.solo) == (False, False)

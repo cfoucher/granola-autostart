@@ -580,7 +580,7 @@ def test_a_calendar_row_says_whether_it_is_on_and_which_addresses_its_declines_u
     api.add_calendar(WATCH)
     watcher_saw((GOOD, "Work", "me@example.com"), (WATCH, "Granola watch", None))
     work, watch = api.load()["settings"]["calendars"]
-    assert set(work) == {"id", "name", "provider", "state", "line", "enabled", "declined", "automatic", "note", "older", "lent"}
+    assert set(work) == {"id", "name", "provider", "state", "line", "enabled", "declined", "automatic", "note", "older", "lent", "skip_solo"}
     assert (work["enabled"], work["automatic"], work["note"], work["declined"]) == (True, True, "own", ["me@example.com"])
     # A calendar that names no address borrows the other calendars' owners.
     assert (watch["enabled"], watch["automatic"], watch["note"], watch["declined"]) == (True, True, "copied", ["me@example.com"])
@@ -1790,3 +1790,18 @@ def test_without_webview2_settings_opens_config_json_instead(webview, monkeypatc
     webview.broken = True
     assert settings_app.main([]) == 1
     assert webview.spawned == [["notepad.exe", str(config_path())]]
+
+
+def test_a_calendar_can_skip_meetings_with_only_you_on_the_invite(api):
+    [calendar] = api.add_calendar(GOOD)["settings"]["calendars"]
+    assert calendar["skip_solo"] is False
+    assert api.test_calendar(feed_id(GOOD))["count"] == 1
+    [calendar] = api.set_skip_solo(feed_id(GOOD), True)["settings"]["calendars"]
+    assert calendar["skip_solo"] is True
+    assert load_settings().calendars == (Calendar(GOOD, skip_solo=True),)
+    result = api.test_calendar(feed_id(GOOD))
+    assert result["count"] == 0
+    assert [meeting["skipped"] for meeting in result["meetings"]] == ["Skipped, nobody else is invited", "Skipped, title contains “lunch”"]
+    api.set_skip_solo(feed_id(GOOD), False)
+    assert load_settings().calendars == (Calendar(GOOD),)
+    assert api.set_skip_solo("gone", True)["settings"]["calendars"][0]["skip_solo"] is False

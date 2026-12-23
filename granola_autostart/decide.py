@@ -409,8 +409,9 @@ def _call_prompt(
     group = _match_group(meetings, now, lookahead, state.handled)
     event = group[0] if group else None
     if event is None:
-        # A call during a meeting whose title has a skip word is that meeting, so it is skipped too.
-        skipped = _match_event([event for event in snap.events if event.skipped], now, lookahead, state.handled)
+        # A call during a meeting whose title has a skip word is that meeting, so it is skipped too. One
+        # during a solo meeting is probably with somebody, so it is asked about as a call of its own.
+        skipped = _match_event([event for event in snap.events if event.skipped and not event.solo], now, lookahead, state.handled)
         if skipped is not None:
             state.handled[call_key] = max(skipped.end, now + CALL_HOLD)
             state.call_needs_decision = False
